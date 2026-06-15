@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { logAiUsage, usageFields } from '@/lib/ai-usage-audit'
 
 export async function POST(request: NextRequest) {
   try {
@@ -193,6 +194,7 @@ export async function POST(request: NextRequest) {
 
     // Generate AI summary
     let aiSummary = ''
+    const aiStartedAt = Date.now()
     try {
       const Anthropic = (await import('@anthropic-ai/sdk')).default
       const anthropic = new Anthropic()
@@ -231,9 +233,28 @@ Write a professional 3-4 paragraph executive summary highlighting key metrics, t
         messages: [{ role: 'user', content: summaryPrompt }],
       })
 
+      // Fire-and-forget audit log (never awaited, never throws). Read the
+      // model and usage from the response — don't hardcode.
+      logAiUsage({
+        feature: 'report_generate',
+        model: response.model,
+        ...usageFields(response.usage),
+        request_ms: Date.now() - aiStartedAt,
+        status: 'success',
+        anthropic_message_id: response.id,
+      })
+
       const textBlock = response.content.find((block) => block.type === 'text')
       aiSummary = textBlock ? textBlock.text : ''
     } catch (aiError) {
+      // Fire-and-forget audit log of the failure (never awaited, never throws).
+      logAiUsage({
+        feature: 'report_generate',
+        model: 'claude-sonnet-4-20250514',
+        request_ms: Date.now() - aiStartedAt,
+        status: 'error',
+        error: aiError instanceof Error ? aiError.message : String(aiError),
+      })
       console.error('AI summary generation failed:', aiError)
       aiSummary = `Performance report for ${client.name} covering ${periodStart} to ${periodEnd}. Total search views: ${aggregated.totalSearchViews.toLocaleString()}, map views: ${aggregated.totalMapViews.toLocaleString()}, website clicks: ${aggregated.totalWebsiteClicks.toLocaleString()}. ${reviewStats.totalReviews} new reviews with an average rating of ${reviewStats.averageRating}. ${postStats.publishedPosts} posts published.`
     }
