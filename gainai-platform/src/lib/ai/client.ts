@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { logAiUsage, usageFields } from '@/lib/ai-usage-audit'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -7,6 +8,11 @@ import Anthropic from '@anthropic-ai/sdk'
 export interface AIGenerationOptions {
   maxTokens?: number
   temperature?: number
+  /**
+   * Logical feature label for AI-usage audit logging (shared ai_api_usage
+   * table). Defaults to "ai_generate_content" when omitted.
+   */
+  feature?: string
 }
 
 export interface AIGenerationResult {
@@ -60,9 +66,12 @@ export async function generateContent(
   const {
     maxTokens = DEFAULT_MAX_TOKENS,
     temperature = DEFAULT_TEMPERATURE,
+    feature = 'ai_generate_content',
   } = options
 
   const client = createAIClient()
+
+  const startedAt = Date.now()
 
   try {
     const message = await client.messages.create({
@@ -76,6 +85,17 @@ export async function generateContent(
           content: userPrompt,
         },
       ],
+    })
+
+    // Fire-and-forget audit log (never awaited, never throws). Read the model
+    // and usage from the response — don't hardcode.
+    logAiUsage({
+      feature,
+      model: message.model,
+      ...usageFields(message.usage),
+      request_ms: Date.now() - startedAt,
+      status: 'success',
+      anthropic_message_id: message.id,
     })
 
     // Extract text from the response content blocks
@@ -93,6 +113,15 @@ export async function generateContent(
       },
     }
   } catch (error) {
+    // Fire-and-forget audit log of the failure (never awaited, never throws).
+    logAiUsage({
+      feature,
+      model: DEFAULT_MODEL,
+      request_ms: Date.now() - startedAt,
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error),
+    })
+
     if (error instanceof Anthropic.APIError) {
       throw new Error(
         `Claude API error (${error.status}): ${error.message}`
